@@ -91,6 +91,17 @@ export interface CheckDeps {
   mailDailyLimit: number;
   /** The most alerts a day to Gmail addresses (gmail-limit.ts); without it, no such limit. */
   gmailDailyLimit?: number | null;
+  /**
+   * With the self-raising Gmail limit on (gmail-ramp.ts): the Gmail day this run began in, and whether
+   * Gmail is refusing ('paused': this check; 'stopped': until its day ends). Alerts to Gmail then wait.
+   */
+  gmailRamp?: { day: string; hold: 'paused' | 'stopped' | null } | null;
+  /**
+   * Decides this run's Gmail limit and brake (gmail-ramp.ts), replacing the two above. Called once the
+   * run holds the checker's lock: a run that skips because another is running decides nothing, so the
+   * run that does the sending is the one whose decision stands.
+   */
+  resolveGmailLimit?: () => Promise<{ limit: number | null; ramp: { day: string; hold: 'paused' | 'stopped' | null } | null }>;
   alertsPerSubscriberPerDay: number;
   /** Recorded in each scan, e.g. "penge-passport-ph@0.1.0". */
   client: string;
@@ -306,6 +317,17 @@ export async function runCheck(given: CheckDeps): Promise<RunReport> {
   }
   const beat = heartbeat(kv, runId, LOCK_TTL_SECONDS);
   try {
+    // The Gmail limit, decided under the lock, every run, cooldown or not (a day is judged at a set time
+    // each morning). A failure here leaves the limit this run was given.
+    if (deps.resolveGmailLimit) {
+      try {
+        const gmail = await deps.resolveGmailLimit();
+        deps.gmailDailyLimit = gmail.limit;
+        deps.gmailRamp = gmail.ramp;
+      } catch (err) {
+        log.warn('the Gmail limit was not decided; this run keeps the one it was given', { runId, err: err as Error });
+      }
+    }
     // Notification clean-up first, every run, cooldown or not; its failure skips only the notification pass.
     let devicesClean = false;
     if (deps.devices) {
@@ -1022,7 +1044,10 @@ export async function deliver(
       if ((await consider(deps, job, true, now, report, run)) === 'stop') break;
     }
   }
-  if (run.gmailWaiting.size > 0) log.warn('Gmail limit reached for now; alerts to Gmail wait', { waiting: run.gmailWaiting.size, limit: deps.gmailDailyLimit });
+  if (run.gmailWaiting.size > 0) {
+    const hold = deps.gmailRamp?.hold ?? null;
+    log.warn(hold ? 'Gmail is refusing; alerts to Gmail wait' : 'Gmail limit reached for now; alerts to Gmail wait', { waiting: run.gmailWaiting.size, limit: deps.gmailDailyLimit, ...(hold ? { hold } : {}) });
+  }
   report.held = (await kv.sMembers(K.heldSubscribers)).length;
   report.remaining = await kv.lLen(K.outbox);
   return report;
@@ -1197,6 +1222,14 @@ async function consider(
   const gmailNow = now(); // read once: the day and its allowance must be the same moment's
   const gmailKey =
     typeof deps.gmailDailyLimit === 'number' && isGmail(emailOf(sub, deps.keys)) ? K.gmailSentToday(gmailDay(gmailNow)) : null;
+  // While Gmail refuses (gmail-ramp.ts) nothing more goes to it: the alert waits the same way, and the
+  // day's count is not touched. So does one whose moment falls in a later Gmail day than the run began
+  // in, a long run that crossed 02:10 UTC: this run's brake was read for the day before.
+  if (gmailKey && deps.gmailRamp && (deps.gmailRamp.hold !== null || gmailDay(gmailNow) > deps.gmailRamp.day)) {
+    await kv.write(holdOps(jobOf(wanted)));
+    run.gmailWaiting.add(id);
+    return 'next';
+  }
   const ungmail: WriteOp[] = gmailKey ? [{ op: 'decr', key: gmailKey }] : [];
   if (gmailKey && (await kv.incr(gmailKey, COUNTER_TTL_SECONDS)) > gmailAllowance(deps.gmailDailyLimit!, gmailNow)) {
     await kv.write([...ungmail, ...holdOps(jobOf(wanted))]);

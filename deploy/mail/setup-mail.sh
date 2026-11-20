@@ -190,6 +190,38 @@ UNIT
   systemctl restart opendkim
   systemctl restart postfix
   systemctl enable -q --now penge-mail-expire.timer
+
+  # What Gmail took and refused, counted from the mail log every 5 minutes for the
+  # checker's self-raising Gmail limit (gmail-refusals.sh; deploy/README.md, "The
+  # limit raises itself"). Counts only, in /run/penge-mail, which systemd makes
+  # and keeps between runs; a reboot empties it until the next run.
+  install -o root -g root -m 0755 "$HERE/gmail-refusals.sh" /usr/local/bin/penge-gmail-refusals
+  cat >/etc/systemd/system/penge-gmail-refusals.service <<'UNIT'
+[Unit]
+Description=Count what Gmail took and refused, from the mail log
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/penge-gmail-refusals
+RuntimeDirectory=penge-mail
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=120s
+Nice=10
+UNIT
+  cat >/etc/systemd/system/penge-gmail-refusals.timer <<'UNIT'
+[Unit]
+Description=Count what Gmail took and refused every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable -q --now penge-gmail-refusals.timer
 else
   # Containers in tests: no systemd.
   install -d -o opendkim -g opendkim /run/opendkim

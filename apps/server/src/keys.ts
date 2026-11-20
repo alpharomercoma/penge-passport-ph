@@ -50,6 +50,8 @@ export const K = {
   mailSentToday: (day: string) => `${P}mail:sent:${day}`,
   /** Alerts sent to Gmail addresses in one of Gmail's days (gmail-limit.ts). */
   gmailSentToday: (gmailDay: string) => `${P}mail:gmail:${gmailDay}`,
+  /** The self-raising Gmail limit's state (gmail-ramp.ts): the limit now and what Gmail last did. Numbers and dates only. */
+  gmailRamp: `${P}mail:gmail:ramp`,
   /** The site-wide daily limit the day's runs enforced, for the day's report. */
   mailLimit: (day: string) => `${P}mail:limit:${day}`,
   alertsToday: (subscriberId: string, day: string) => `${P}alerts:${subscriberId}:${day}`,

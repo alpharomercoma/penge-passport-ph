@@ -488,7 +488,8 @@ watched. The app was handing Postfix some 3,400 Gmail alerts a day (7,300 messag
 so every day ended in hours of refusals, each retried, which is the opposite of what Google asks of a
 limited sender.
 
-`GMAIL_DAILY_LIMIT` (`apps/server/src/gmail-limit.ts`; 2,200 on the server) keeps the app under that: the
+`GMAIL_DAILY_LIMIT` (`apps/server/src/gmail-limit.ts`; 2,200 at first, 2,520 on the server since 20
+November) keeps the app under that: the
 checker counts the alerts it sends to `gmail.com` and `googlemail.com` addresses in Gmail's day (from 02:10
 UTC) and stops at the limit. A quarter of the limit is available when the day starts and the rest is
 released evenly, so the last hours are not left with nothing. An alert that would pass it waits, uncharged,
@@ -514,6 +515,68 @@ and the limit is being reached: Google's advice is to increase volume gradually,
 preceded this (alerts went from under 2,500 a day to 4,813 on 3 November). Lower it if refusals return
 before the day is out. Confirmation and deletion emails to Gmail come out of the same allowance at Gmail's
 end, which is why the limit sits a few hundred below what Gmail has taken.
+
+#### The limit raises itself
+
+With `GMAIL_DAILY_LIMIT_MAX` set as well, the checker does that raising and lowering itself
+(`apps/server/src/gmail-ramp.ts`; the design is `docs/superpowers/specs/2026-11-18-gmail-ramp-design.md`).
+`GMAIL_DAILY_LIMIT` is where it starts and `GMAIL_DAILY_LIMIT_MAX` the most it may reach. Unset, nothing
+here applies and the limit is the setting.
+
+What Gmail took and refused comes from the mail log, which the checker may not read. A root job,
+`penge-gmail-refusals` (`deploy/mail/gmail-refusals.sh`, every 5 minutes), counts it for Gmail's current
+day and the one before and writes the counts, and nothing else, to `/run/penge-mail/gmail-refusals.json`:
+`sent`, `refused` (messages deferred with 4.7.28), `lost` (refused, then deleted or expired undelivered),
+`recent` (refused in the last 15 minutes) and `covered` (the log took lines all day: each run writes a
+marker line, `penge-gmail-refusals marker`, into it). It counts every message in the log as this
+service's, so this Postfix must send for this domain only. It does: in the log, the queue manager's
+`from=<` lines all name `alerts@` this domain, bar the few bounces to root, whose sender is empty.
+
+- **Each morning**, at the first check 45 minutes or more after Gmail's day ended (03:02 UTC), the day
+  just ended is judged once. The limit goes **up a tenth** when all of this holds: Gmail refused nothing;
+  the checker sent it at least nine tenths of the limit; Gmail took at least nine tenths of that; the log
+  was covered all day; the day before was judged too; and the limit had been in force since the day's
+  first hour (so the day after any change, the owner's included, at the earliest). It goes **down a
+  tenth**, and may not rise on the 3 days after, when 10 or more messages were lost. Otherwise it stays.
+- **Every check**: 10 or more messages refused in the last 15 minutes, and this check sends nothing to
+  Gmail (`paused`); 10 or more lost today, and nothing goes to Gmail until its day ends (`stopped`).
+  Waiting alerts are not charged and go later if their dates are still open, like any held alert.
+  Everyone not on Gmail is emailed throughout.
+- **Nothing known, nothing changes**: with the file missing (after a reboot, until the job's next run),
+  older than 20 minutes or unreadable, the limit stays and no brake is on.
+
+`check finished` shows the limit in force as `gmailLimit` and, under `gmailRamp`, the counts as read,
+`decision` (`raised`, `lowered`, `stays` with `why`, `not known`) and `hold`. A raise, a lowering, a stop
+and a pause each log a warning that begins `Gmail ramp:`.
+
+```sh
+journalctl -u penge-check -o cat --since today | grep 'Gmail ramp:'     # what it decided
+cat /run/penge-mail/gmail-refusals.json                                 # the counts it read
+redis-cli -u "$REDIS_URL" GET pp:mail:gmail:ramp                        # the limit now, and what Gmail last did
+```
+
+- **Your own number always wins.** Change `GMAIL_DAILY_LIMIT` and the ramp starts again from it at the
+  next run (a stop pulled today and a hold after a lowering are kept). This is also how to bring the
+  limit down: lowering `GMAIL_DAILY_LIMIT_MAX` below a limit already reached only stops further raises.
+- **Off:** remove `GMAIL_DAILY_LIMIT_MAX`. The limit is `GMAIL_DAILY_LIMIT` again from the next run and
+  the stored state is deleted. On again, it starts afresh from `GMAIL_DAILY_LIMIT`. To start again from
+  the same number without turning it off: `redis-cli -u "$REDIS_URL" DEL pp:mail:gmail:ramp`.
+- Keep the ceiling well under 5,000: at about that many messages a day to personal Gmail accounts,
+  counted across the whole domain, Google treats the sender as a bulk sender from then on
+  (support.google.com/mail/answer/14229414). The requirements are met already; the label is permanent.
+
+`setup-mail.sh` installs the job. On a server already set up, install it by hand (do not run the set-up
+again), as root, from a checkout of this repository:
+
+```sh
+install -o root -g root -m 0755 deploy/mail/gmail-refusals.sh /usr/local/bin/penge-gmail-refusals
+# then the two units as setup-mail.sh writes them (penge-gmail-refusals.service and .timer), and:
+systemctl daemon-reload && systemctl enable --now penge-gmail-refusals.timer
+systemctl start penge-gmail-refusals.service && cat /run/penge-mail/gmail-refusals.json
+```
+
+The day the job is installed is not `covered` (its markers begin part-way through), so the first raise
+can come two mornings later.
 
 `pp:mail:paused` (below) only stops the app handing new mail to Postfix: Postfix keeps trying what it
 already holds, and the owner's daily report is sent regardless. To stop all outgoing mail, hold it in
@@ -586,6 +649,7 @@ are gone within 14 days."), checked on 27 September 2026:
 | Confirmation and unsubscribe links | Random tokens, stored only as a hash | Nothing to encrypt | Not an address |
 | Postfix, while sending | The message, with its recipient, waits in the queue until delivered, or until it has been queued 28 minutes: then `penge-mail-expire` deletes it, within about a minute, with no bounce (a try that fails after 30 minutes also drops it, with a bounce to root's mailbox) (root and postfix only) | **No** | Within about 30 minutes; longer while the server is stopped (the job runs before Postfix starts) or if the job fails (then at the first failed try after 30 minutes). Mail put on hold by hand (`postsuper -h`) is never deleted by the job and stays until someone releases or deletes it |
 | Postfix's delivery log | One line per delivery, with the recipient (`/var/log/postfix/mail.log`, root only, rotated daily, 3 kept) | **No** | Within 4 days |
+| Counts from that log | How many messages Gmail took and refused in its last two days (`/run/penge-mail/gmail-refusals.json`, readable by all; `penge-gmail-refusals`). Numbers only: no address, no message ID | Nothing to encrypt | Not an address |
 | Root's mailbox | Bounces: the refused message and its recipient (`/var/mail/root`, 0600, rotated daily, 3 kept) | **No** | Within 4 days |
 | Server to the recipient's mail server | TLS when offered (`smtp_tls_security_level = may`), without checking the certificate. All 5 deliveries so far used TLS 1.3 | Usually | Not stored |
 | The recipient's inbox | The email itself, as with any email | Their provider's | Theirs to delete |

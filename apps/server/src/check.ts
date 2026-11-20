@@ -1,6 +1,7 @@
 // One checker run: `node dist/check.mjs`, started by a systemd timer.
 // Exit codes: 0 done (or another run was in progress), 1 crashed, 3 the scan
 // failed its health checks (nothing was emailed).
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { NAME, PengePassportPH, VERSION } from 'penge-passport-ph';
 import { ABROAD_REQUESTS_PER_HOUR, abroadStateDir, SCAN_REQUESTS_PER_HOUR, scanStateDir } from './budget.ts';
@@ -9,6 +10,7 @@ import { deviceLimitsNow, limitsNotice } from './devices/capacity.ts';
 import { webPushTransport } from './devices/transport.ts';
 import { loadConfig, requireR2 } from './config.ts';
 import { connectRedis } from './kv.ts';
+import { GMAIL_SIGNAL_FILE, type GmailLimitNow, gmailLimitNow } from './gmail-ramp.ts';
 import { log } from './log.ts';
 import { mailLimitNow } from './mail-limit.ts';
 import { createMailer } from './mailer.ts';
@@ -50,6 +52,9 @@ const abroad = new PengePassportPH({
 try {
   // With a rate per subscriber, the limit grows with them, up to MAIL_DAILY_LIMIT (mail-limit.ts).
   const mailLimit = await mailLimitNow(kv, config, log);
+  // The Gmail limit, which raises itself when GMAIL_DAILY_LIMIT_MAX says how far (gmail-ramp.ts). The run
+  // decides it once it holds the checker's lock; a run that skips for another decides nothing.
+  const gmail: { decided: GmailLimitNow | null } = { decided: null };
   const report = await runCheck({
     kv,
     upstream,
@@ -72,11 +77,12 @@ try {
     })),
     alertsPerSubscriberPerDay: config.alertsPerSubscriberPerDay,
     gmailDailyLimit: config.gmailDailyLimit,
+    resolveGmailLimit: async () => (gmail.decided = await gmailLimitNow(kv, config, log, Date.now(), () => readFile(GMAIL_SIGNAL_FILE, 'utf8'))),
     client: `${NAME}@${VERSION}`,
     stats: createStats(kv, log),
     statsEmail: config.statsEmail,
   });
-  log.info('check finished', { ...report, mail: config.mailMode, mailLimit, gmailLimit: config.gmailDailyLimit });
+  log.info('check finished', { ...report, mail: config.mailMode, mailLimit, gmailLimit: gmail.decided ? gmail.decided.limit : config.gmailDailyLimit, ...(gmail.decided?.facts ? { gmailRamp: gmail.decided.facts } : {}) });
   process.exitCode = report.skipped || report.healthy ? 0 : 3;
 } catch (err) {
   log.error('check crashed', { err: err as Error });

@@ -205,6 +205,8 @@ describe('config', () => {
     [{ MAIL_DAILY_LIMIT_PER_SUBSCRIBER: '2.5' }, /MAIL_DAILY_LIMIT_PER_SUBSCRIBER/],
     [{ GMAIL_DAILY_LIMIT: '-1' }, /GMAIL_DAILY_LIMIT/],
     [{ GMAIL_DAILY_LIMIT: 'many' }, /GMAIL_DAILY_LIMIT/],
+    [{ GMAIL_DAILY_LIMIT_MAX: 'abc' }, /GMAIL_DAILY_LIMIT_MAX/],
+    [{ GMAIL_DAILY_LIMIT_MAX: '-1' }, /GMAIL_DAILY_LIMIT_MAX/],
   ])('refuses %j', (patch, error) => {
     expect(() => loadConfig({ ...env, ...patch })).toThrow(error);
     expect(() => loadConfig({ ...env, ...patch })).toThrow(ConfigError);
@@ -217,6 +219,9 @@ describe('config', () => {
     expect(loadConfig({ ...env, GMAIL_DAILY_LIMIT: ' ' }).gmailDailyLimit).toBeNull();
     expect(loadConfig({ ...env, GMAIL_DAILY_LIMIT: '2200' }).gmailDailyLimit).toBe(2200);
     expect(loadConfig({ ...env, GMAIL_DAILY_LIMIT: '0' }).gmailDailyLimit).toBe(0);
+    expect(loadConfig(env).gmailDailyLimitMax).toBeNull();
+    expect(loadConfig({ ...env, GMAIL_DAILY_LIMIT_MAX: ' ' }).gmailDailyLimitMax).toBeNull();
+    expect(loadConfig({ ...env, GMAIL_DAILY_LIMIT_MAX: '4000' }).gmailDailyLimitMax).toBe(4000);
   });
 
   it('keeps push off unless every push setting is there', () => {

@@ -383,6 +383,90 @@ describe('checker', () => {
     expect(await w.kv.get(K.gmailSentToday('2026-09-27'))).toBe('0');
   });
 
+  it.each(['paused', 'stopped'] as const)('sends nothing to Gmail while it is %s for refusing, charges nothing, and emails everyone else', async (hold) => {
+    const w = await world({ gmailDailyLimit: 4, gmailRamp: { day: '2026-09-27', hold } });
+    w.t.advance(14 * 3600_000);
+    await w.subscribe('g1@gmail.com', [486]);
+    await w.subscribe('cy@example.com', [486]);
+    await w.run();
+    w.upstream.open.set('486', ['2026-10-05']);
+    expect((await w.run()).delivery).toMatchObject({ sent: 1, held: 1, stoppedBy: null });
+    expect(w.mailer.sent.map((m) => m.to)).toEqual(['cy@example.com']);
+    expect(await w.kv.get(K.gmailSentToday('2026-09-27'))).toBeNull();
+    expect(w.lines.filter((l) => l.includes('Gmail is refusing'))).toEqual([expect.stringContaining(`"waiting":1,"limit":4,"hold":"${hold}"`)]);
+    expect((await w.run()).delivery).toMatchObject({ sent: 0, held: 1 });
+    // Gmail takes mail again: the alert goes, its dates still open, and only now is the day charged.
+    w.deps.gmailRamp = { day: '2026-09-27', hold: null };
+    expect((await w.run()).delivery).toMatchObject({ sent: 1, held: 0 });
+    expect(w.mailer.sent.map((m) => m.to)).toEqual(['cy@example.com', 'g1@gmail.com']);
+    expect(await w.kv.get(K.gmailSentToday('2026-09-27'))).toBe('1');
+  });
+
+  it('holds an alert to Gmail whose moment falls in a later Gmail day than the run began in, until the next check', async () => {
+    // 02:00 UTC: Gmail's day is still the 26th. The brake this run reads is for that day.
+    const w = await world({ gmailDailyLimit: 4, gmailRamp: { day: '2026-09-26', hold: null } });
+    await w.subscribe('g1@gmail.com', [486]);
+    await w.subscribe('cy@example.com', [486]);
+    await w.run();
+    w.upstream.open.set('486', ['2026-10-05']);
+    // The alert's moment is 02:10: Gmail's 27th, which this run read nothing about.
+    expect((await w.run()).delivery).toMatchObject({ sent: 1, held: 1 });
+    expect(w.mailer.sent.map((m) => m.to)).toEqual(['cy@example.com']);
+    expect(await w.kv.get(K.gmailSentToday('2026-09-27'))).toBeNull();
+    expect(await w.kv.get(K.gmailSentToday('2026-09-26'))).toBeNull();
+    w.deps.gmailRamp = { day: '2026-09-27', hold: null };
+    expect((await w.run()).delivery).toMatchObject({ sent: 1, held: 0 });
+    expect(await w.kv.get(K.gmailSentToday('2026-09-27'))).toBe('1');
+  });
+
+  it('sends as usual when the clock was set back across 02:10 after the run began', async () => {
+    const w = await world({ gmailDailyLimit: 4, gmailRamp: { day: '2026-09-27', hold: null } });
+    await w.subscribe('g1@gmail.com', [486]);
+    await w.run();
+    w.upstream.open.set('486', ['2026-10-05']);
+    w.t.advance(-15 * 60_000); // 01:55 UTC: Gmail's 26th, a day before the one the run began in
+    expect((await w.run()).delivery).toMatchObject({ sent: 1, held: 0 });
+    expect(await w.kv.get(K.gmailSentToday('2026-09-26'))).toBe('1');
+  });
+
+  it('decides the Gmail limit once it holds the lock, cooldown or not, and not at all when another check is running', async () => {
+    let asked = 0;
+    let answer: { limit: number | null; ramp: { day: string; hold: 'paused' | 'stopped' | null } | null } = { limit: 4, ramp: { day: '2026-09-27', hold: 'stopped' } };
+    const w = await world({ gmailDailyLimit: 0, resolveGmailLimit: async () => (asked++, answer) });
+    w.t.advance(14 * 3600_000);
+    await w.subscribe('g1@gmail.com', [486]);
+    await w.run();
+    expect(asked).toBe(1);
+    w.upstream.open.set('486', ['2026-10-05']);
+    // The decision replaces what the run was given: the limit is 4, not 0, and the stop holds the alert.
+    expect((await w.run()).delivery).toMatchObject({ sent: 0, held: 1 });
+    expect(w.lines.filter((l) => l.includes('Gmail is refusing'))).toEqual([expect.stringContaining('"limit":4,"hold":"stopped"')]);
+    // Another check holds the lock: this one skips, and decides nothing.
+    await w.kv.set(K.checkLock, 'another-run');
+    expect((await w.run()).skipped).toBe('locked');
+    expect(asked).toBe(2);
+    await w.kv.write([{ op: 'del', key: K.checkLock }]);
+    // Resting after a bad scan, it still decides.
+    await w.kv.set(K.scanCooldown, '1');
+    expect((await w.run()).skipped).toBe('cooling down');
+    expect(asked).toBe(3);
+    await w.kv.write([{ op: 'del', key: K.scanCooldown }]);
+    answer = { limit: 4, ramp: { day: '2026-09-27', hold: null } };
+    expect((await w.run()).delivery).toMatchObject({ sent: 1, held: 0 });
+    expect(asked).toBe(4);
+  });
+
+  it('keeps the limit it was given when the Gmail limit cannot be decided', async () => {
+    const w = await world({ gmailDailyLimit: 4, resolveGmailLimit: async () => Promise.reject(new Error('down')) });
+    w.t.advance(14 * 3600_000);
+    await w.subscribe('g1@gmail.com', [486]);
+    await w.run();
+    w.upstream.open.set('486', ['2026-10-05']);
+    expect((await w.run()).delivery).toMatchObject({ sent: 1, held: 0 });
+    expect(await w.kv.get(K.gmailSentToday('2026-09-27'))).toBe('1');
+    expect(w.lines.filter((l) => l.includes('the Gmail limit was not decided'))).toHaveLength(2);
+  });
+
   it('counts nothing and holds nothing for Gmail without a Gmail limit', async () => {
     const w = await world();
     for (const n of [1, 2, 3, 4, 5]) await w.subscribe(`g${n}@gmail.com`, [486]);
