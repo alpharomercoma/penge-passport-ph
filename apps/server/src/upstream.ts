@@ -6,7 +6,7 @@
 // With `{session}` in the proxy's user name, each process takes its own exit (a random session number), and moves
 // to another when one is refused (docs/superpowers/specs/2026-10-24-proxy-rotation-design.md).
 import { randomInt } from 'node:crypto';
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import type { Browser } from 'impit';
 import { LIMITS } from 'penge-passport-ph';
 
@@ -96,9 +96,10 @@ export interface UpstreamOptions {
   now?: () => number;
   /**
    * Where a one-shot process finds the exit and profile to keep, and leaves its own (check.ts: a file in the state
-   * directory). Kept for KEEP_MS from when they were chosen, unless refused meanwhile.
+   * directory). Kept for KEEP_MS from when they were chosen, unless refused meanwhile. Only an exit and profile a
+   * request has passed with are written, and they are forgotten (`clear`) when refused or left.
    */
-  keep?: { read(): Kept | null; write(kept: Kept): void };
+  keep?: { read(): Kept | null; write(kept: Kept): void; clear(): void };
   /** Told once, at start, which profile this process uses and whether it was kept from the runs before. */
   onStart?: (info: { browser: UpstreamBrowser; kept: boolean }) => void;
 }
@@ -225,6 +226,7 @@ export async function createUpstreamFetch(config: UpstreamConfig, options: Upstr
   const start = () => {
     session = rotating ? pickSession() : 0;
     profile = browsers.length > 1 ? pickProfile(browsers.length) % browsers.length : 0;
+    chosenAt = now();
     let reused = false;
     if (keeping) {
       const kept = safely(() => keep.read());
@@ -234,14 +236,38 @@ export async function createUpstreamFetch(config: UpstreamConfig, options: Upstr
       if (kept && at >= 0 && sessionOk && age >= 0 && age < KEEP_MS) {
         if (rotating) session = kept.session;
         profile = at;
+        chosenAt = kept.since;
         reused = true;
-      } else {
-        safely(() => keep.write({ session, browser: browsers[profile]!, since: now() }));
       }
     }
+    saved = reused;
     proxyUrl = proxyFor(session);
     onStart?.({ browser: browsers[profile]!, kept: reused });
     return make(proxyUrl);
+  };
+  /**
+   * What is kept for the next run is what got through, not what was picked: the exit and profile in use are written
+   * when a request first gets an answer with them that is not Cloudflare's challenge (`passed`; the site's own
+   * errors count, they came through), and forgotten when they are refused or left (`forget`), so a run does not
+   * start on a pair the run before saw refused, or on one nobody has tried. A pair refused once is not written
+   * again by this process, even if an earlier request's answer arrives after. (Until 12 November 2026 every
+   * pick was written at once: during a wave each run began on the last refused pair, and spent a move on it.)
+   */
+  let saved = false;
+  /** When the exit and profile in use were chosen: their hour (KEEP_MS) counts from here. */
+  let chosenAt = 0;
+  /** The generation whose pair was refused: an answer still on its way with that pair must not save it again. */
+  let refused = -1;
+  const passed = (from: number) => {
+    if (!keeping || saved || from !== generation || from === refused) return;
+    saved = true;
+    safely(() => keep.write({ session, browser: browsers[profile]!, since: chosenAt }));
+  };
+  const forget = () => {
+    refused = generation;
+    if (!keeping || !saved) return;
+    saved = false;
+    safely(() => keep.clear());
   };
   /** Bumped on every move, so failures on an exit already left behind do not move again. */
   let generation = 0;
@@ -276,13 +302,17 @@ export async function createUpstreamFetch(config: UpstreamConfig, options: Upstr
    * kind of failure, when moving is off (0), or when this process has used its moves for now.
    */
   const rotate = (from: number, reason: string, kind: 'challenge' | 'exit'): boolean => {
-    if (rotations === 0) return false;
     const nextProfile = kind === 'challenge' && browsers.length > 1;
+    // Nothing this kind of failure could move to (a fixed proxy's timeout says nothing about the profile kept).
     if (!rotating && !nextProfile) return false;
-    if (from !== generation) return true;
+    if (from !== generation) return rotations > 0;
+    // Refused or failing, whether or not a move is allowed or left for it: not what the next run should start on.
+    forget();
+    if (rotations === 0) return false;
     while (moves.length > 0 && now() - moves[0]! >= ROTATION_WINDOW_MS) moves.shift();
     if (moves.length >= rotations) return false;
     moves.push(now());
+    chosenAt = now();
     if (rotating) {
       let next = pickSession();
       for (let i = 0; next === session && i < 5; i++) next = pickSession();
@@ -292,7 +322,6 @@ export async function createUpstreamFetch(config: UpstreamConfig, options: Upstr
     if (nextProfile) profile = (profile + 1) % browsers.length;
     generation++;
     impit = make(proxyUrl);
-    if (keeping) safely(() => keep.write({ session, browser: browsers[profile]!, since: now() }));
     onRotate?.({ reason, generation, browser: browsers[profile]! });
     return true;
   };
@@ -334,8 +363,11 @@ export async function createUpstreamFetch(config: UpstreamConfig, options: Upstr
           await res.body?.cancel().catch(() => {});
           continue;
         }
+        // Challenged with no resend left (or the caller gave up): still not a pair to keep.
+        if (from === generation) forget();
         return res;
       }
+      passed(from);
       // The client reads every body with text(): an exit that drops mid-body moves the next request elsewhere.
       const text = res.text.bind(res);
       Object.defineProperty(res, 'text', {
@@ -422,6 +454,9 @@ export function fileKeeper(path: string): NonNullable<UpstreamOptions['keep']> {
       const tmp = `${path}.${process.pid}.tmp`;
       writeFileSync(tmp, JSON.stringify(kept), { mode: 0o600 });
       renameSync(tmp, path);
+    },
+    clear() {
+      rmSync(path, { force: true });
     },
   };
 }

@@ -199,7 +199,13 @@ UPSTREAM_PROXY_ROTATIONS=3                       # optional: moves per request, 
 
 Each checker run then keeps the exit and profile the runs before it used, for up to an hour from when they
 were chosen, unless refused meanwhile (`/var/lib/penge/limiter/upstream-exit.json`; the journal says
-`"upstream: this run"` with `kept` true or false); its scan and posts abroad share them. The API keeps its own
+`"upstream: this run"` with `kept` true or false); its scan and posts abroad share them. What is kept is what
+got through: the file is written when a request first gets an answer, with an exit and profile, that is not
+Cloudflare's challenge (the site's own errors count: they came through), and removed when that pair is
+refused, fails or is left; a pair refused once is not written again by that run. So a run does not start on
+a pair the run before saw refused, or on one never tried (until 12 November 2026 every pick was written at
+once, and during the wave of the 11th each run began on the last refused pair and spent one of its three
+moves on it). The API keeps its own
 until refused. Until 24 October 13:30 PHT every run took a new exit and a random profile, and Cloudflare
 refused each profile in turn within the hour. When an exit is refused (Cloudflare's challenge, or the exit cannot open a tunnel), the
 request moves to a new exit and goes again, up to that many times, and no process moves more than that many

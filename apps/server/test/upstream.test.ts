@@ -577,12 +577,14 @@ describe('keeping the exit and profile across runs', () => {
     let stored = initial;
     return {
       writes,
+      stored: () => stored,
       keep: {
         read: () => stored,
         write: (k: Kept) => {
           writes.push(k);
           stored = k;
         },
+        clear: () => void (stored = null),
       },
     };
   }
@@ -619,26 +621,187 @@ describe('keeping the exit and profile across runs', () => {
     }
   });
 
-  it('a move is written, so the next run starts where this one ended', async () => {
+  it('a move is written once a request has passed there, so the next run starts where this one ended', async () => {
     const t = exits(async (proxyUrl) => (exitOf(proxyUrl) === 4242 ? challenge() : new Response('ok')));
     const k = keeper({ session: 4242, browser: 'firefox128', since: 1_000_000 });
     await (await start(t, k.keep, 1_000_100))(URL_, {});
     expect(k.writes).toEqual([{ session: 8, browser: 'chrome151', since: 1_000_100 }]);
   });
 
+  it('writes nothing while every exit is challenged, and forgets the kept one that was refused', async () => {
+    const t = exits(async () => challenge());
+    const k = keeper({ session: 4242, browser: 'firefox128', since: 1_000_000 });
+    expect((await (await start(t, k.keep, 1_000_100))(URL_, {})).status).toBe(403);
+    expect(t.made).toHaveLength(4);
+    expect(k.writes).toEqual([]);
+    expect(k.stored()).toBeNull();
+    // The next run starts afresh, not on the exit and profile that were just refused.
+    const starts: unknown[] = [];
+    const next = exits(async () => new Response('ok'));
+    await (await start(next, k.keep, 1_000_200, starts))(URL_, {});
+    expect(starts).toEqual([{ browser: 'firefox128', kept: false }]);
+  });
+
+  it('a fresh start writes nothing until a request passes, then once', async () => {
+    const k = keeper(null);
+    let writesWhenFirstAsked = -1;
+    const t = exits(async (proxyUrl) => {
+      if (exitOf(proxyUrl) !== 7) return new Response('ok');
+      writesWhenFirstAsked = k.writes.length;
+      return challenge();
+    });
+    const fetch = await start(t, k.keep, 1_000_000);
+    await fetch(URL_, {}); // exit 7 is challenged; exit 8 passes
+    await fetch(URL_, {});
+    expect(writesWhenFirstAsked).toBe(0);
+    expect(k.writes).toEqual([{ session: 8, browser: 'chrome151', since: 1_000_000 }]);
+  });
+
+  it('a pair refused with no move left is not saved by a later pass in the same run', async () => {
+    let pass = false;
+    const t = exits(async () => (pass ? new Response('ok') : challenge()));
+    const k = keeper(null);
+    const fetch = await start(t, k.keep, 1_000_000);
+    await fetch(URL_, {}); // four exits, all challenged
+    pass = true;
+    await fetch(URL_, {});
+    expect(k.writes).toEqual([]);
+  });
+
+  it('a kept exit that times out is forgotten, and the one moved to is not written until it passes', async () => {
+    let down = true;
+    const t = exits(async (proxyUrl) => {
+      if (exitOf(proxyUrl) === 4242) throw failure('TimeoutError', 'no answer');
+      if (down) throw failure('TimeoutError', 'no answer');
+      return new Response('ok');
+    });
+    const k = keeper({ session: 4242, browser: 'firefox128', since: 1_000_000 });
+    const fetch = await start(t, k.keep, 1_000_100);
+    await expect(fetch(URL_, {})).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(k.stored()).toBeNull();
+    await expect(fetch(URL_, {})).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(k.writes).toEqual([]);
+    down = false;
+    await fetch(URL_, {});
+    expect(k.writes).toHaveLength(1);
+    expect(k.stored()).toMatchObject({ browser: 'firefox128' });
+  });
+
+  it('forgets an exit that passed and is then refused with no move left', async () => {
+    const refused = new Set<number>([4242]);
+    const t = exits(async (proxyUrl) => (refused.has(exitOf(proxyUrl)) ? challenge() : new Response('ok')));
+    const k = keeper({ session: 4242, browser: 'firefox128', since: 1_000_000 });
+    const fetch = (await createUpstreamFetch(
+      { browsers: [...list], proxyUrl: ROTATING, rotations: 1 },
+      { load: t.load, pickSession: t.pickSession, pickProfile: () => 0, spacingMs: 0, now: () => 1_000_100, keep: k.keep },
+    ))!;
+    await fetch(URL_, {}); // 4242 is challenged: the one move goes to exit 8, which passes and is written
+    expect(k.stored()).toMatchObject({ session: 8 });
+    refused.add(8);
+    expect((await fetch(URL_, {})).status).toBe(403); // no move left in this window
+    expect(k.stored()).toBeNull();
+  });
+
+  it('an answer still on its way does not save a pair another request has just seen refused', async () => {
+    let held: ((r: Response) => void) | null = null;
+    let mode: 'ok' | 'hold' | 'challenge' = 'ok';
+    const t = exits(async (proxyUrl) => {
+      if (exitOf(proxyUrl) === 4242 || mode === 'challenge') return challenge();
+      if (mode === 'hold') return new Promise<Response>((resolve) => (held = resolve));
+      return new Response('ok');
+    });
+    const k = keeper({ session: 4242, browser: 'firefox128', since: 1_000_000 });
+    const fetch = (await createUpstreamFetch(
+      { browsers: [...list], proxyUrl: ROTATING, rotations: 1 },
+      { load: t.load, pickSession: t.pickSession, pickProfile: () => 0, spacingMs: 0, now: () => 1_000_100, keep: k.keep },
+    ))!;
+    await fetch(URL_, {}); // the one move: to exit 8, which passes and is saved
+    expect(k.stored()).toMatchObject({ session: 8 });
+    mode = 'hold';
+    const slow = fetch(URL_, {});
+    await vi.waitFor(() => expect(held).not.toBeNull());
+    mode = 'challenge';
+    expect((await fetch(URL_, {})).status).toBe(403); // refused, no move left: forgotten
+    expect(k.stored()).toBeNull();
+    held!(new Response('ok'));
+    expect((await slow).status).toBe(200);
+    expect(k.stored()).toBeNull();
+    mode = 'ok';
+    await fetch(URL_, {}); // nor by a later request of this process: the next run starts afresh
+    expect(k.stored()).toBeNull();
+  });
+
+  it('with no moves allowed, a kept exit that fails or is challenged is still forgotten', async () => {
+    for (const answer of [async () => challenge(), async () => Promise.reject(failure('TimeoutError', 'no answer'))]) {
+      const t = exits(answer as never);
+      const k = keeper({ session: 4242, browser: 'firefox128', since: 1_000_000 });
+      const fetch = (await createUpstreamFetch(
+        { browsers: [...list], proxyUrl: ROTATING, rotations: 0 },
+        { load: t.load, pickSession: t.pickSession, pickProfile: () => 0, spacingMs: 0, now: () => 1_000_100, keep: k.keep },
+      ))!;
+      await fetch(URL_, {}).catch(() => undefined);
+      expect(t.made).toHaveLength(1);
+      expect(k.stored()).toBeNull();
+    }
+  });
+
+  it('with a fixed proxy, a timeout leaves the kept profile: it says nothing about the profile', async () => {
+    const t = exits(async () => {
+      throw failure('TimeoutError', 'no answer');
+    });
+    const k = keeper({ session: 0, browser: 'chrome151', since: 1_000_000 });
+    const fetch = (await createUpstreamFetch(
+      { browsers: [...list], proxyUrl: PROXY, rotations: 3 },
+      { load: t.load, pickProfile: () => 0, spacingMs: 0, now: () => 1_000_100, keep: k.keep },
+    ))!;
+    await expect(fetch(URL_, {})).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(k.stored()).toEqual({ session: 0, browser: 'chrome151', since: 1_000_000 });
+  });
+
+  it('the hour of a pair moved to counts from the move, not from when it first passed', async () => {
+    let clock = 1_000_000;
+    const t = exits(async (proxyUrl) => {
+      if (exitOf(proxyUrl) === 7) return challenge();
+      clock = 1_000_900; // the answer on exit 8 comes later than the move to it
+      return new Response('ok');
+    });
+    const k = keeper(null);
+    const fetch = (await createUpstreamFetch(
+      { browsers: [...list], proxyUrl: ROTATING, rotations: 3 },
+      { load: t.load, pickSession: t.pickSession, pickProfile: () => 0, spacingMs: 0, now: () => clock, keep: k.keep },
+    ))!;
+    clock = 1_000_500;
+    await fetch(URL_, {});
+    expect(k.writes).toEqual([{ session: 8, browser: 'chrome151', since: 1_000_500 }]);
+  });
+
+  it('a failing clear never fails a request', async () => {
+    const t = exits(async () => challenge());
+    const keep = {
+      read: () => ({ session: 4242, browser: 'firefox128', since: 1_000_000 }),
+      write: () => undefined,
+      clear: () => {
+        throw new Error('EROFS');
+      },
+    };
+    expect((await (await start(t, keep, 1_000_100))(URL_, {})).status).toBe(403);
+  });
+
   it('touches nothing kept before the first request: a run that loses the checker lock never asks', async () => {
     const t = exits(async () => new Response('ok'));
     const read = vi.fn(() => null);
     const write = vi.fn();
-    await start(t, { read, write }, 1_000_000);
+    const clear = vi.fn();
+    await start(t, { read, write, clear }, 1_000_000);
     expect(read).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
     expect(t.made).toEqual([]);
   });
 
   it('with a fixed proxy and several profiles, keeps the profile (there is no session number to keep)', async () => {
     let stored: Kept | null = null;
-    const keep = { read: () => stored, write: (k: Kept) => void (stored = k) };
+    const keep = { read: () => stored, write: (k: Kept) => void (stored = k), clear: () => void (stored = null) };
     const made: string[] = [];
     for (const pick of [1, 0]) {
       const t = profilesStandIn(made);
@@ -660,15 +823,20 @@ describe('keeping the exit and profile across runs', () => {
       write: () => {
         throw new Error('EROFS');
       },
+      clear: () => {
+        throw new Error('EROFS');
+      },
     };
     expect((await (await start(t, broken, 1_000_000))(URL_, {})).status).toBe(200);
+    const refusing = exits(async () => challenge());
+    expect((await (await start(refusing, broken, 1_000_000))(URL_, {})).status).toBe(403);
   });
 
   it('one profile and a fixed proxy: nothing to keep, nothing read or written', async () => {
     const t = exits(async () => new Response('ok'));
     const read = vi.fn(() => null);
     const write = vi.fn();
-    const fetch = (await createUpstreamFetch({ browsers: ['firefox144'], proxyUrl: PROXY, rotations: 0 }, { load: t.load, keep: { read, write } }))!;
+    const fetch = (await createUpstreamFetch({ browsers: ['firefox144'], proxyUrl: PROXY, rotations: 0 }, { load: t.load, keep: { read, write, clear: vi.fn() } }))!;
     await fetch(URL_, {});
     expect(read).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
@@ -682,6 +850,9 @@ describe('keeping the exit and profile across runs', () => {
     expect(k.read()).toEqual({ session: 12, browser: 'chrome151', since: 99 });
     writeFileSync(join(dir, 'upstream-exit.json'), '{"session":"x"}');
     expect(k.read()).toBeNull();
+    k.clear();
+    expect(() => k.read()).toThrow();
+    expect(() => k.clear()).not.toThrow(); // nothing there: nothing to forget
   });
 });
 
