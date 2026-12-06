@@ -521,7 +521,8 @@ end, which is why the limit sits a few hundred below what Gmail has taken.
 With `GMAIL_DAILY_LIMIT_MAX` set as well, the checker does that raising and lowering itself
 (`apps/server/src/gmail-ramp.ts`; the design is `docs/superpowers/specs/2026-11-18-gmail-ramp-design.md`).
 `GMAIL_DAILY_LIMIT` is where it starts and `GMAIL_DAILY_LIMIT_MAX` the most it may reach. Unset, nothing
-here applies and the limit is the setting.
+here applies and the limit is the setting. On the server: `GMAIL_DAILY_LIMIT=2520` with a ceiling of
+4,000 from 20 November 2026 (the limit reached it on 27 November), and the ceiling 8,000 since 7 December.
 
 What Gmail took and refused comes from the mail log, which the checker may not read. A root job,
 `penge-gmail-refusals` (`deploy/mail/gmail-refusals.sh`, every 5 minutes), counts it for Gmail's current
@@ -561,9 +562,16 @@ redis-cli -u "$REDIS_URL" GET pp:mail:gmail:ramp                        # the li
 - **Off:** remove `GMAIL_DAILY_LIMIT_MAX`. The limit is `GMAIL_DAILY_LIMIT` again from the next run and
   the stored state is deleted. On again, it starts afresh from `GMAIL_DAILY_LIMIT`. To start again from
   the same number without turning it off: `redis-cli -u "$REDIS_URL" DEL pp:mail:gmail:ramp`.
-- Keep the ceiling well under 5,000: at about that many messages a day to personal Gmail accounts,
-  counted across the whole domain, Google treats the sender as a bulk sender from then on
-  (support.google.com/mail/answer/14229414). The requirements are met already; the label is permanent.
+- **Raising the ceiling** changes nothing else: the limit stays where it is and the next morning that
+  qualifies takes it up a tenth past the old ceiling. Lowering it works as above.
+- **The bulk-sender line.** At about 5,000 messages a day to personal Gmail accounts, counted across the
+  whole domain, Google treats the sender as a bulk sender from then on
+  (support.google.com/mail/answer/14229414). Confirmation and deletion emails count too (up to about 150
+  a day), so a limit above about 4,850 may cross it. The ceiling was 4,000 to stay under it until 7
+  December 2026, when the owner raised it to 8,000 and accepted the label: at 4,000 Gmail refused nothing
+  from 27 November on, while on busy days alerts to Gmail still waited for the limit.
+  The requirements are met already ([Raising the email limit](#raising-the-email-limit)); what remains is
+  keeping user-reported spam under 0.3%, which only Google Postmaster Tools shows.
 
 `setup-mail.sh` installs the job. On a server already set up, install it by hand (do not run the set-up
 again), as root, from a checkout of this repository:
