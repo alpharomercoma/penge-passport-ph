@@ -38,7 +38,7 @@ takes it away from real applicants.
   hourly budget shared by every process you run, and backoff when the site struggles.
 - **Node.js and Python, one behaviour.** Zero runtime dependencies in both, fully typed, the same CLI, and
   one rate limit shared by every process of either language.
-- **Watched.** A scheduled [canary](docs/canary.md) scrapes a real record every 6 hours and fails loudly when
+- **Watched.** A scheduled [canary](docs/canary.md) scrapes a real record once a day and fails loudly when
   the site changes.
 - **Email alerts, too.** The same repository runs a free website that checks every office in the
   Philippines every 10 minutes, and the posts abroad about hourly, and emails you when a date opens where
@@ -237,7 +237,7 @@ it does. It is research, not legal advice.
 ## When the site changes
 
 The site can change without notice, and a checker that silently misreads it is worse than none. The
-[Canary workflow](.github/workflows/canary.yml) runs every 6 hours and on changes to `main`:
+[Canary workflow](.github/workflows/canary.yml) runs once a day and on changes to `main`:
 
 - **API contract.** Scrapes one real record through the package and checks the endpoint map, the request
   parameters, the site's two scripts against pinned copies, and how the site answers a missing token.

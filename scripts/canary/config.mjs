@@ -13,6 +13,13 @@ export const RESULTS_DIR = env('RESULTS_DIR') ?? 'canary-results';
 export const BASE_URL = env('BASE_URL');
 /** Override the site the canary scrapes (defaults to expected.json's canarySiteId). */
 export const SITE_ID = env('SITE_ID');
+/**
+ * impit browser profile (e.g. `firefox158`, as the server's UPSTREAM_BROWSER) for the API and Python parts, which
+ * then go through HTTPS_PROXY if set. Unset: Node's fetch and Python's urllib, as a package user would.
+ */
+export const BROWSER = env('BROWSER');
+/** Playwright browser for the UI flow: `chromium` (default) or `firefox`. */
+export const UI_BROWSER = env('UI_BROWSER') ?? 'chromium';
 /** `1` prints the gh calls the issue step would make instead of making them. */
 export const ISSUE_DRY_RUN = env('ISSUE_DRY_RUN') === '1';
 

@@ -7,7 +7,7 @@ shared tests.
 PengePassportPH talks to passport.gov.ph the way the booking page's own scripts do. Everything
 here was found by walking the booking flow in a browser, reading the site's network traffic and its scripts
 (`/Scripts/site-timeslot.js`, `/Scripts/site-information.js`), and confirming each detail with live
-requests. The [canary](canary.md) re-checks all of it every 6 hours.
+requests. The [canary](canary.md) re-checks all of it once a day.
 
 ## The booking flow, and where the package stops
 

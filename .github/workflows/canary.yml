@@ -3,14 +3,15 @@
 # the booking UI up to the calendar. Any drift in the UI, the process or the
 # endpoints turns a check ❌, fails the job and opens a GitHub issue.
 # The checks go through the residential proxy in the CANARY_PROXY_URL secret
-# (scripts/canary/proxy.sh): Cloudflare's bot check stops GitHub's runners.
+# (scripts/canary/proxy.sh) dressed as Firefox, as the server reaches the site:
+# Cloudflare's bot check stops GitHub's runners and plain HTTP clients.
 # Runbook: docs/canary.md
 name: Canary
 
 on:
   schedule:
-    # Every 6 hours, at :17 to stay off the top of the hour.
-    - cron: '17 */6 * * *'
+    # Once a day (9:17 AM in Manila), off the top of the hour: every run uses some of the proxy plan's data.
+    - cron: '17 1 * * *'
   workflow_dispatch:
     inputs:
       site_id:
@@ -39,6 +40,9 @@ jobs:
     timeout-minutes: 15
     env:
       PENGE_PASSPORT_PH_SITE_ID: ${{ inputs.site_id }}
+      # impit's profile for the API and Python parts (the server's UPSTREAM_BROWSER), and the UI flow's browser.
+      PENGE_PASSPORT_PH_BROWSER: firefox158
+      PENGE_PASSPORT_PH_UI_BROWSER: firefox
     steps:
       - uses: actions/checkout@v7
 
@@ -60,8 +64,8 @@ jobs:
       - name: Install the Python package
         run: uv sync --project packages/python --locked
 
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+      - name: Install Firefox
+        run: npx playwright install --with-deps firefox
 
       - name: API contract (scrape one record)
         id: api
@@ -80,7 +84,7 @@ jobs:
           CANARY_PROXY_URL: ${{ secrets.CANARY_PROXY_URL }}
         run: |
           . scripts/canary/proxy.sh
-          uv run --project packages/python --locked python scripts/canary/python.py
+          uv run --project packages/python --locked --with impit==0.15.4 python scripts/canary/python.py
 
       - name: UI flow (home → terms → site → calendar)
         id: ui
@@ -99,7 +103,7 @@ jobs:
           path: canary-results/
           retention-days: 30
 
-      # failure() also catches install, build and Chromium failures before the checks.
+      # failure() also catches install, build and browser failures before the checks.
       - name: Open or update the canary issue
         if: ${{ failure() || steps.api.outcome != 'success' || steps.py.outcome != 'success' || steps.ui.outcome != 'success' }}
         env:

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_BASE_URL, ENDPOINTS, PengePassportPH, userAgent } from '../../packages/penge-passport-ph/dist/index.js';
 import { parseBootstrap } from '../../packages/penge-passport-ph/dist/parse.js';
 import { CookieJar } from '../../packages/penge-passport-ph/dist/session.js';
-import { BASE_URL, CONTACT, ENV_PREFIX, SITE_ID as SITE_ID_OVERRIDE } from './config.mjs';
+import { BASE_URL, BROWSER, CONTACT, ENV_PREFIX, SITE_ID as SITE_ID_OVERRIDE } from './config.mjs';
 import { expect, Report, RESULTS_DIR, sleep } from './report.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -23,6 +23,26 @@ const BASE = BASE_URL ?? DEFAULT_BASE_URL;
 const SITE_ID = Number(SITE_ID_OVERRIDE ?? expected.canarySiteId);
 const UPDATE = process.argv.includes('--update');
 const USER_AGENT = userAgent(CONTACT);
+
+/**
+ * With BROWSER set, every request (the client's and this script's) goes through impit with that profile and the
+ * proxy in HTTPS_PROXY, the way the server reaches the site (apps/server/src/upstream.ts): Cloudflare's bot check
+ * answers Node's fetch with HTTP 403 even from a residential exit.
+ */
+async function impitFetch() {
+  if (!BROWSER) return undefined;
+  const { Impit } = await import('impit');
+  const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || undefined;
+  const impit = new Impit({ browser: BROWSER, ...(proxyUrl && { proxyUrl }), followRedirects: false, timeout: 20_000 });
+  return (input, init = {}) =>
+    impit.fetch(String(input instanceof Request ? input.url : input), {
+      ...(init.method !== undefined && { method: init.method }),
+      ...(init.headers !== undefined && { headers: init.headers }),
+      ...(init.body != null && { body: init.body }),
+      ...(init.signal != null && { signal: init.signal }),
+    });
+}
+const upstreamFetch = await impitFetch();
 
 // Raw requests made by this script (outside the client) keep the same spacing.
 const jar = new CookieJar();
@@ -35,7 +55,7 @@ async function politeFetch(path, init = {}) {
   headers.set('User-Agent', USER_AGENT);
   const cookie = jar.header();
   if (cookie) headers.set('Cookie', cookie);
-  const res = await fetch(`${BASE}${path}`, { ...init, headers, signal: AbortSignal.timeout(20_000) });
+  const res = await (upstreamFetch ?? fetch)(`${BASE}${path}`, { ...init, headers, signal: AbortSignal.timeout(20_000) });
   jar.store(res.headers);
   return { status: res.status, type: res.headers.get('content-type') ?? '', text: await res.text() };
 }
@@ -140,7 +160,7 @@ for (const [path, spec] of Object.entries(expected.scripts)) {
 
 // 3. Scrape one record end to end through the package.
 await sleep(3500);
-const client = new PengePassportPH({ baseUrl: BASE, contact: CONTACT });
+const client = new PengePassportPH({ baseUrl: BASE, contact: CONTACT, ...(upstreamFetch && { fetch: upstreamFetch }) });
 
 await report.check('Countries endpoint lists the Philippines (region 1)', async () => {
   const countries = await client.countries(1);

@@ -6,6 +6,16 @@
 if [ -n "${CANARY_PROXY_URL:-}" ]; then
   HTTPS_PROXY="${CANARY_PROXY_URL//\{session\}/$((${GITHUB_RUN_ID:-$$} % 100000))}"
   echo "::add-mask::$HTTPS_PROXY"
+  # The credentials on their own too, in case a client's error quotes them apart from the URL.
+  creds="${HTTPS_PROXY#*://}"
+  case "$creds" in
+    *@*)
+      creds="${creds%@*}"
+      echo "::add-mask::${creds%%:*}"
+      case "$creds" in *:*) echo "::add-mask::${creds#*:}" ;; esac
+      ;;
+  esac
+  unset creds
   export HTTPS_PROXY
   # Node's fetch reads HTTPS_PROXY only with this; Python's urllib and ui.mjs read it as is.
   export NODE_USE_ENV_PROXY=1

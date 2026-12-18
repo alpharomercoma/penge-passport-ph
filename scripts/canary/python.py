@@ -18,7 +18,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from penge_passport_ph import DISPLAY_NAME, ENV_PREFIX, VERSION, PengePassportPH
+from penge_passport_ph import (
+    DISPLAY_NAME,
+    ENV_PREFIX,
+    VERSION,
+    HttpRequest,
+    HttpResponse,
+    PengePassportPH,
+    Transport,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED = json.loads((ROOT / "scripts" / "canary" / "expected.json").read_text())
@@ -33,7 +41,34 @@ SITE_ID = int(env("SITE_ID") or EXPECTED["canarySiteId"])
 BASE_URL = env("BASE_URL") or "https://www.passport.gov.ph"
 REPO = os.environ.get("GITHUB_REPOSITORY")
 CONTACT = f"canary; {os.environ.get('GITHUB_SERVER_URL')}/{REPO}" if REPO else "canary"
+BROWSER = env("BROWSER")
 ICON = {"pass": "✅", "fail": "❌", "warn": "⚠️", "skip": "⏭️"}
+
+
+def impit_transport(browser: str) -> Transport:
+    """With BROWSER set, as in api.mjs: impit with that profile, through HTTPS_PROXY if set,
+    because Cloudflare's bot check answers urllib with HTTP 403 even from a residential exit.
+    impit is not a dependency of the package: the workflow adds it to this run only
+    (uv run --with impit)."""
+    import impit
+
+    proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or None
+    client = impit.Client(browser=browser, proxy=proxy, follow_redirects=False)  # type: ignore[arg-type]
+
+    def send(request: HttpRequest) -> HttpResponse:
+        try:
+            res = client.request(
+                request.method,
+                request.url,
+                headers=request.headers,
+                content=request.body,
+                timeout=request.timeout,
+            )
+        except impit.TransportError as err:
+            raise OSError(f"{type(err).__name__}: {err}") from err
+        return HttpResponse(res.status_code, res.headers.multi_items(), res.text)
+
+    return send
 
 
 def cell(text: str) -> str:
@@ -120,7 +155,11 @@ def main() -> int:
         return f"penge-passport-ph {VERSION} on Python {sys.version.split()[0]}"
 
     report.check("Python package is the same release as the Node package", same_version)
-    penge = PengePassportPH(base_url=BASE_URL, contact=CONTACT)
+    penge = PengePassportPH(
+        base_url=BASE_URL,
+        contact=CONTACT,
+        transport=impit_transport(BROWSER) if BROWSER else None,
+    )
 
     def countries() -> str:
         found = penge.countries(1)

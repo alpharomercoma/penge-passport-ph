@@ -2,7 +2,7 @@
 
 The canary is the early warning that passport.gov.ph has changed in a way that could make
 PengePassportPH wrong. It runs in [`.github/workflows/canary.yml`](../.github/workflows/canary.yml)
-every 6 hours, on manual dispatch, and on pushes to `main` that touch the library (`packages/`) or the canary.
+once a day, on manual dispatch, and on pushes to `main` that touch the library (`packages/`) or the canary.
 
 A run makes about 10 API requests and one browser walk, which is less than one person checking one site by
 hand.
@@ -41,7 +41,7 @@ a ⚠️, not a ❌.
 
 ### UI flow: `scripts/canary/ui.mjs`
 
-Headless Chromium walks: home → fixer warning → consent → Start Individual Appointment → region, country and
+Headless Chromium (Firefox in CI) walks: home → fixer warning → consent → Start Individual Appointment → region, country and
 site → confirmation → calendar → click a date (an open one if any, else a booked one). It checks each
 screen, the requests the page sends, that the calendar's earliest date matches the endpoint, that no time
 slot comes back selected, that NEXT stays disabled, and that every non-GET request is on an allowlist. It
@@ -61,7 +61,7 @@ Each check is one line in the job summary:
 On any ❌, the run uploads `canary-results` (screenshots, JSON, diffs) and opens one issue titled
 `❌ PengePassportPH canary: passport.gov.ph changed (N checks failing)` with the label `canary`. Later
 failing runs comment on it only when the set of failures changes. The first passing run closes it. A failure
-in install, build or Chromium setup opens the issue too.
+in install, build or browser setup opens the issue too.
 
 ## Responding to a failure
 
@@ -88,7 +88,7 @@ Until the issue is closed, treat PengePassportPH results as unreliable.
 ```sh
 npm install
 uv sync --project python          # once, for the Python part
-npx playwright install chromium   # once
+npx playwright install chromium   # once (firefox for PENGE_PASSPORT_PH_UI_BROWSER=firefox)
 npm run canary                    # all three parts; or canary:api / canary:python / canary:ui
 ```
 
@@ -100,14 +100,19 @@ npm run canary                    # all three parts; or canary:api / canary:pyth
 | `PENGE_PASSPORT_PH_BASE_URL` | `https://www.passport.gov.ph` | Site root |
 | `PENGE_PASSPORT_PH_RESULTS_DIR` | `canary-results` | Where results, screenshots and diffs go |
 | `PENGE_PASSPORT_PH_ISSUE_DRY_RUN` | unset | `1` prints the `gh` calls instead of making them |
+| `PENGE_PASSPORT_PH_BROWSER` | unset | impit profile (e.g. `firefox158`) for the API and Python parts; unset uses Node's fetch and urllib |
+| `PENGE_PASSPORT_PH_UI_BROWSER` | `chromium` | Playwright browser for the UI flow: `chromium` or `firefox` |
 | `HTTPS_PROXY` | unset | Proxy for all three parts (Node's fetch needs `NODE_USE_ENV_PROXY=1` too) |
 
 In CI the checks go through the residential proxy in the repository secret `CANARY_PROXY_URL`, the same
 form as the server's `UPSTREAM_PROXY_URL` (`http://<user>:<password>@<host>:<port>`, `{session}` allowed in
 the user name). Since October 2026 Cloudflare's bot check answers GitHub's runners with HTTP 403 on every
 data request. `scripts/canary/proxy.sh` turns the secret into `HTTPS_PROXY` for the three check steps only,
-masked, with `{session}` fixed for the run; the install, upload and issue steps go direct. Each run uses
-some of the proxy plan's data. Without the secret the checks go direct.
+masked, with `{session}` fixed for the run; the install, upload and issue steps go direct. The proxy alone
+is not enough: Cloudflare still challenges Node's fetch, urllib and headless Chromium on the pages, so CI also
+sets `PENGE_PASSPORT_PH_BROWSER=firefox158` (impit, as the server's `UPSTREAM_BROWSER`; the Python part gets
+impit with `uv run --with impit`) and runs the UI flow in Firefox. Each run uses some of the proxy plan's
+data, so the schedule is once a day. Without the secret the checks go direct.
 
 The canary's settings live in `scripts/canary/config.mjs`, which is deliberately independent of the built
 package so the issue step still works when the build fails.

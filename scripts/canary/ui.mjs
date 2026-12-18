@@ -9,9 +9,9 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
+import { chromium, firefox } from 'playwright';
 import { DEFAULT_BASE_URL } from '../../packages/penge-passport-ph/dist/index.js';
-import { BASE_URL, SITE_ID as SITE_ID_OVERRIDE } from './config.mjs';
+import { BASE_URL, SITE_ID as SITE_ID_OVERRIDE, UI_BROWSER } from './config.mjs';
 import { expect, Report, RESULTS_DIR } from './report.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -78,8 +78,10 @@ async function step(name, fn) {
 }
 
 try {
-  await step('Headless Chromium starts', async () => {
-    browser = await chromium.launch({ proxy: proxyFromEnv() });
+  await step(`Headless ${UI_BROWSER} starts`, async () => {
+    const engine = { chromium, firefox }[UI_BROWSER];
+    expect(engine, `PENGE_PASSPORT_PH_UI_BROWSER is "${UI_BROWSER}": chromium or firefox`);
+    browser = await engine.launch({ proxy: proxyFromEnv() });
     page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
     page.setDefaultTimeout(STEP_TIMEOUT);
     const origin = new URL(BASE).origin;
