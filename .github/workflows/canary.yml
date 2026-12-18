@@ -2,6 +2,8 @@
 # Scrapes one real record from passport.gov.ph through the package and walks
 # the booking UI up to the calendar. Any drift in the UI, the process or the
 # endpoints turns a check ❌, fails the job and opens a GitHub issue.
+# The checks go through the residential proxy in the CANARY_PROXY_URL secret
+# (scripts/canary/proxy.sh): Cloudflare's bot check stops GitHub's runners.
 # Runbook: docs/canary.md
 name: Canary
 
@@ -64,18 +66,30 @@ jobs:
       - name: API contract (scrape one record)
         id: api
         continue-on-error: true
-        run: node scripts/canary/api.mjs
+        env:
+          CANARY_PROXY_URL: ${{ secrets.CANARY_PROXY_URL }}
+        run: |
+          . scripts/canary/proxy.sh
+          node scripts/canary/api.mjs
 
       # Right after the API contract, so both scrape the same moment.
       - name: Python package (same record, compared with Node)
         id: py
         continue-on-error: true
-        run: uv run --project packages/python --locked python scripts/canary/python.py
+        env:
+          CANARY_PROXY_URL: ${{ secrets.CANARY_PROXY_URL }}
+        run: |
+          . scripts/canary/proxy.sh
+          uv run --project packages/python --locked python scripts/canary/python.py
 
       - name: UI flow (home → terms → site → calendar)
         id: ui
         continue-on-error: true
-        run: node scripts/canary/ui.mjs
+        env:
+          CANARY_PROXY_URL: ${{ secrets.CANARY_PROXY_URL }}
+        run: |
+          . scripts/canary/proxy.sh
+          node scripts/canary/ui.mjs
 
       - name: Upload screenshots and results
         if: ${{ !cancelled() }}

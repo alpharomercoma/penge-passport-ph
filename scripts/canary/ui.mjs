@@ -41,6 +41,18 @@ const ALLOWED_POSTS = new Set(
 const posts = [];
 
 /** Like page.waitForResponse, but never an unhandled rejection if the step fails first. */
+/** The proxy in HTTPS_PROXY (scripts/canary/proxy.sh) as Playwright wants it; none when unset. */
+function proxyFromEnv() {
+  const raw = process.env.HTTPS_PROXY || process.env.https_proxy;
+  if (!raw) return undefined;
+  const url = new URL(raw);
+  return {
+    server: `${url.protocol}//${url.host}`,
+    username: decodeURIComponent(url.username) || undefined,
+    password: decodeURIComponent(url.password) || undefined,
+  };
+}
+
 function responseTo(predicate) {
   const promise = page.waitForResponse(predicate);
   promise.catch(() => undefined);
@@ -67,7 +79,7 @@ async function step(name, fn) {
 
 try {
   await step('Headless Chromium starts', async () => {
-    browser = await chromium.launch();
+    browser = await chromium.launch({ proxy: proxyFromEnv() });
     page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
     page.setDefaultTimeout(STEP_TIMEOUT);
     const origin = new URL(BASE).origin;

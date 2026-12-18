@@ -69,7 +69,8 @@ in install, build or Chromium setup opens the issue too.
    in the artifact.
 2. **Rule out an outage.** If the landing page itself failed, the site may be down or blocking GitHub's
    runners (they are outside the Philippines). Re-run the workflow later, or from a machine in the
-   Philippines: `npm run canary`.
+   Philippines: `npm run canary`. "Stopped by Cloudflare's bot check (HTTP 403)" means the check did not
+   get through the proxy (below): see whether the `CANARY_PROXY_URL` secret is set and still valid.
 3. **Script changed?** Read the attached diff.
    - If the request shape changed (endpoint, parameter names, token handling), update `packages/penge-passport-ph/src/` and the fixtures
      under `packages/penge-passport-ph/test/fixtures/`, then update `scripts/canary/expected.json`.
@@ -99,6 +100,14 @@ npm run canary                    # all three parts; or canary:api / canary:pyth
 | `PENGE_PASSPORT_PH_BASE_URL` | `https://www.passport.gov.ph` | Site root |
 | `PENGE_PASSPORT_PH_RESULTS_DIR` | `canary-results` | Where results, screenshots and diffs go |
 | `PENGE_PASSPORT_PH_ISSUE_DRY_RUN` | unset | `1` prints the `gh` calls instead of making them |
+| `HTTPS_PROXY` | unset | Proxy for all three parts (Node's fetch needs `NODE_USE_ENV_PROXY=1` too) |
+
+In CI the checks go through the residential proxy in the repository secret `CANARY_PROXY_URL`, the same
+form as the server's `UPSTREAM_PROXY_URL` (`http://<user>:<password>@<host>:<port>`, `{session}` allowed in
+the user name). Since October 2026 Cloudflare's bot check answers GitHub's runners with HTTP 403 on every
+data request. `scripts/canary/proxy.sh` turns the secret into `HTTPS_PROXY` for the three check steps only,
+masked, with `{session}` fixed for the run; the install, upload and issue steps go direct. Each run uses
+some of the proxy plan's data. Without the secret the checks go direct.
 
 The canary's settings live in `scripts/canary/config.mjs`, which is deliberately independent of the built
 package so the issue step still works when the build fails.
