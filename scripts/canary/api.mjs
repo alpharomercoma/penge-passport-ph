@@ -117,7 +117,10 @@ if (html) {
 
   await report.check('Endpoint map declared by the site is unchanged', () => {
     const live = Object.fromEntries(
-      [...html.matchAll(/var\s+(\w+)\s*=\s*'(\/[^']*)'/g)].map((m) => [m[1], m[2]]),
+      [...html.matchAll(/var\s+(\w+)\s*=\s*'(\/[^']*)'/g)]
+        // Cloudflare injects its own script (`/cdn-cgi/challenge-platform/…`) into some answers: not the site's.
+        .filter((m) => !m[2].startsWith('/cdn-cgi/'))
+        .map((m) => [m[1], m[2]]),
     );
     const problems = [];
     for (const [name, url] of Object.entries(expected.endpointVars)) {

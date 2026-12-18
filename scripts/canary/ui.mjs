@@ -137,25 +137,34 @@ try {
       // The fixer warning (a dialog on the home page) leads to /appointment, which Cloudflare guards more
       // closely than the home page (an interactive "Verify you are human" on some exits): reaching its consent
       // checkbox decides the exit too. A missing dialog or button is the next step's failure, not the exit's.
+      // Through some exits the page's styles and scripts do not load, and the link goes straight to /appointment
+      // without the dialog: such an exit is no good for a walk that needs the scripts, so it moves on too.
+      let bare = false;
       if (home) {
         await page.locator('#navbar-collapse-nav').getByRole('link', { name: 'Schedule an Appointment' }).click();
         const start = page.getByRole('link', { name: 'Start Appointment' });
-        if (!(await seen(start, STEP_TIMEOUT))) return `${await page.title()} (no fixer warning to follow)`;
-        fixerWarning = true;
-        await start.click();
-        const terms = await seen(page.getByRole('checkbox', { name: /unequivocal consent/i }), 20_000);
-        // Not the consent page and not Cloudflare's either: the site changed, which the terms step reports.
-        const challenged =
-          /__cf_chl/.test(page.url()) ||
-          (await page
-            .getByText(/Performing security verification|Verify you are human|Just a moment/i)
-            .count()
-            .catch(() => 0)) > 0;
-        if (terms || !challenged) return `${await page.title()}${n > 0 ? ` (exit ${n + 1} of ${exits})` : ''}`;
+        const dialog = await seen(start, 20_000);
+        bare = !dialog && /\/appointment$/.test(new URL(page.url()).pathname);
+        if (!dialog && !bare) return `${await page.title()} (no fixer warning to follow)`;
+        if (dialog) {
+          fixerWarning = true;
+          await start.click();
+          const terms = await seen(page.getByRole('checkbox', { name: /unequivocal consent/i }), 20_000);
+          // Not the consent page and not Cloudflare's either: the site changed, which the terms step reports.
+          const challenged =
+            /__cf_chl/.test(page.url()) ||
+            (await page
+              .getByText(/Performing security verification|Verify you are human|Just a moment/i)
+              .count()
+              .catch(() => 0)) > 0;
+          if (terms || !challenged) return `${await page.title()}${n > 0 ? ` (exit ${n + 1} of ${exits})` : ''}`;
+        }
       }
-      const where = home ? '/appointment' : `the home page (HTTP ${res?.status() ?? 'none'})`;
-      expect(n + 1 < exits, `Cloudflare's bot check on ${where}${exits > 1 ? `, on each of ${exits} exits` : ''}`);
-      console.log(`Cloudflare's bot check on ${where}: moving to exit ${n + 2} of ${exits}`);
+      const where = bare
+        ? "/appointment, reached without the site's scripts"
+        : `Cloudflare's bot check on ${home ? '/appointment' : `the home page (HTTP ${res?.status() ?? 'none'})`}`;
+      expect(n + 1 < exits, `${where}${exits > 1 ? `, on each of ${exits} exits` : ''}`);
+      console.log(`${where}: moving to exit ${n + 2} of ${exits}`);
     }
   });
 

@@ -80,8 +80,8 @@ def impit_transport(browser: str) -> Transport:
     """With BROWSER set, as in api.mjs: impit with that profile, through HTTPS_PROXY if set,
     because Cloudflare's bot check answers urllib with HTTP 403 even from a residential exit.
     impit is not a dependency of the package: the workflow adds it to this run only
-    (uv run --with impit)."""
-    import impit
+    (uv run --with impit), so mypy in CI checks this without it."""
+    import impit  # type: ignore[import-not-found, unused-ignore]
 
     listed = (os.environ.get("CANARY_PROXY_URLS") or "").split()
     single = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
@@ -90,7 +90,7 @@ def impit_transport(browser: str) -> Transport:
 
     def make() -> impit.Client:
         proxy = exits[state["exit"]]
-        return impit.Client(browser=browser, proxy=proxy, follow_redirects=False)  # type: ignore[arg-type]
+        return impit.Client(browser=browser, proxy=proxy, follow_redirects=False)  # type: ignore[arg-type, unused-ignore]
 
     client = make()
 
