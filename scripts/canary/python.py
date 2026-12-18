@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from penge_passport_ph import (
     DISPLAY_NAME,
@@ -42,6 +44,35 @@ BASE_URL = env("BASE_URL") or "https://www.passport.gov.ph"
 REPO = os.environ.get("GITHUB_REPOSITORY")
 CONTACT = f"canary; {os.environ.get('GITHUB_SERVER_URL')}/{REPO}" if REPO else "canary"
 BROWSER = env("BROWSER")
+
+
+def _secrets() -> list[str]:
+    """As report.mjs: the proxy's URLs, user names and passwords, longest first."""
+    raw = " ".join(
+        os.environ.get(k) or "" for k in ("CANARY_PROXY_URLS", "HTTPS_PROXY", "https_proxy")
+    )
+    found: set[str] = set()
+    for url in raw.split():
+        found.add(url)
+        parts = urlsplit(url)
+        # Every password, however short; a user name from 3 characters (decoded), as report.mjs.
+        for part, always in ((parts.username, False), (parts.password, True)):
+            if part:
+                found.update(f for f in (part, unquote(part)) if always or len(f) >= 3)
+    return sorted((s for s in found if s), key=len, reverse=True)
+
+
+SECRETS = _secrets()
+USERINFO = re.compile(r"\b([a-z][a-z0-9+.-]*://)[^\s/@]+@", re.IGNORECASE)
+
+
+def redact(text: str) -> str:
+    """Details reach the results and the public canary issue: never the proxy's credentials."""
+    for secret in SECRETS:
+        text = text.replace(secret, "***")
+    return USERINFO.sub(r"\1***@", text)
+
+
 ICON = {"pass": "✅", "fail": "❌", "warn": "⚠️", "skip": "⏭️"}
 
 
@@ -52,21 +83,37 @@ def impit_transport(browser: str) -> Transport:
     (uv run --with impit)."""
     import impit
 
-    proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or None
-    client = impit.Client(browser=browser, proxy=proxy, follow_redirects=False)  # type: ignore[arg-type]
+    listed = (os.environ.get("CANARY_PROXY_URLS") or "").split()
+    single = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+    exits: list[str | None] = list(dict.fromkeys(listed or ([single] if single else []))) or [None]
+    state = {"exit": 0}
+
+    def make() -> impit.Client:
+        proxy = exits[state["exit"]]
+        return impit.Client(browser=browser, proxy=proxy, follow_redirects=False)  # type: ignore[arg-type]
+
+    client = make()
 
     def send(request: HttpRequest) -> HttpResponse:
-        try:
-            res = client.request(
-                request.method,
-                request.url,
-                headers=request.headers,
-                content=request.body,
-                timeout=request.timeout,
-            )
-        except impit.TransportError as err:
-            raise OSError(f"{type(err).__name__}: {err}") from err
-        return HttpResponse(res.status_code, res.headers.multi_items(), res.text)
+        nonlocal client
+        while True:
+            try:
+                res = client.request(
+                    request.method,
+                    request.url,
+                    headers=request.headers,
+                    content=request.body,
+                    timeout=request.timeout,
+                )
+            except impit.TransportError as err:
+                raise OSError(f"{type(err).__name__}: {err}") from err
+            # Cloudflare challenges some exits: move to the next one and send again, as api.mjs.
+            challenged = res.headers.get("cf-mitigated") == "challenge"
+            if not challenged or state["exit"] + 1 >= len(exits):
+                return HttpResponse(res.status_code, res.headers.multi_items(), res.text)
+            state["exit"] += 1
+            client = make()
+            print(f"Cloudflare's bot check: moving to exit {state['exit'] + 1} of {len(exits)}")
 
     return send
 
@@ -83,6 +130,7 @@ class Report:
         RESULTS.mkdir(parents=True, exist_ok=True)
 
     def add(self, status: str, name: str, detail: str = "") -> None:
+        detail = redact(detail)
         self.checks.append({"status": status, "name": name, "detail": detail})
         line = f"{ICON[status]} {name}" + (f" - {detail}" if detail else "")
         print(line, file=sys.stderr if status == "fail" else sys.stdout, flush=True)

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // PengePassportPH canary, UI flow: walks the real booking flow in headless
-// Chromium the way a person would, up to the calendar, and checks each screen
+// Chromium (or Firefox, PENGE_PASSPORT_PH_UI_BROWSER) the way a person would, up to the calendar, and checks each screen
 // still looks the way the package assumes. It stops before choosing a time
 // slot: choosing one holds it for 30 minutes and takes it away from real
 // applicants.
@@ -40,19 +40,41 @@ const ALLOWED_POSTS = new Set(
 );
 const posts = [];
 
-/** Like page.waitForResponse, but never an unhandled rejection if the step fails first. */
-/** The proxy in HTTPS_PROXY (scripts/canary/proxy.sh) as Playwright wants it; none when unset. */
-function proxyFromEnv() {
-  const raw = process.env.HTTPS_PROXY || process.env.https_proxy;
-  if (!raw) return undefined;
-  const url = new URL(raw);
-  return {
-    server: `${url.protocol}//${url.host}`,
-    username: decodeURIComponent(url.username) || undefined,
-    password: decodeURIComponent(url.password) || undefined,
-  };
+/**
+ * The exits to try, as Playwright wants them (scripts/canary/proxy.sh): CANARY_PROXY_URLS, else HTTPS_PROXY.
+ * Empty: direct.
+ */
+const PROXIES = (() => {
+  const listed = (process.env.CANARY_PROXY_URLS ?? '').split(' ').filter(Boolean);
+  const single = process.env.HTTPS_PROXY || process.env.https_proxy;
+  return [...new Set(listed.length > 0 ? listed : single ? [single] : [])].map((raw) => {
+    const url = new URL(raw);
+    return {
+      server: `${url.protocol}//${url.host}`,
+      username: decodeURIComponent(url.username) || undefined,
+      password: decodeURIComponent(url.password) || undefined,
+    };
+  });
+})();
+let context;
+
+/** A fresh context and page on exit `n` (none without proxies), replacing the last. */
+async function openPage(n) {
+  await context?.close().catch(() => undefined);
+  context = await browser.newContext({
+    viewport: { width: 1200, height: 900 },
+    ...(PROXIES[n] && { proxy: PROXIES[n] }),
+  });
+  page = await context.newPage();
+  page.setDefaultTimeout(STEP_TIMEOUT);
+  const origin = new URL(BASE).origin;
+  page.on('request', (req) => {
+    const url = new URL(req.url());
+    if (req.method() !== 'GET' && url.origin === origin) posts.push(`${req.method()} ${url.pathname}`);
+  });
 }
 
+/** Like page.waitForResponse, but never an unhandled rejection if the step fails first. */
 function responseTo(predicate) {
   const promise = page.waitForResponse(predicate);
   promise.catch(() => undefined);
@@ -81,22 +103,31 @@ try {
   await step(`Headless ${UI_BROWSER} starts`, async () => {
     const engine = { chromium, firefox }[UI_BROWSER];
     expect(engine, `PENGE_PASSPORT_PH_UI_BROWSER is "${UI_BROWSER}": chromium or firefox`);
-    browser = await engine.launch({ proxy: proxyFromEnv() });
-    page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
-    page.setDefaultTimeout(STEP_TIMEOUT);
-    const origin = new URL(BASE).origin;
-    page.on('request', (req) => {
-      const url = new URL(req.url());
-      if (req.method() !== 'GET' && url.origin === origin) posts.push(`${req.method()} ${url.pathname}`);
-    });
+    // Chromium takes a context's proxy only when the browser was launched with one.
+    browser = await engine.launch(PROXIES[0] ? { proxy: PROXIES[0] } : {});
+    await openPage(0);
     return browser.version();
   });
 
   await step('Home page loads with "Schedule an Appointment"', async () => {
-    const res = await page.goto(BASE, { waitUntil: 'domcontentloaded' });
-    expect(res?.ok(), `HTTP ${res?.status()}`);
-    await page.getByRole('link', { name: 'Schedule an Appointment' }).first().waitFor();
-    return await page.title();
+    // Cloudflare's bot check answers some exits with a 403 page that a real browser often clears by itself within
+    // seconds; when it does not, the walk starts again on the next exit, as the server moves past challenges.
+    const exits = Math.max(PROXIES.length, 1);
+    for (let n = 0; ; n++) {
+      if (n > 0) await openPage(n);
+      const res = await page.goto(BASE, { waitUntil: 'domcontentloaded' });
+      const passed = await page
+        .getByRole('link', { name: 'Schedule an Appointment' })
+        .first()
+        .waitFor({ timeout: res?.ok() ? STEP_TIMEOUT : 20_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+      if (passed) return `${await page.title()}${n > 0 ? ` (exit ${n + 1} of ${exits})` : ''}`;
+      expect(n + 1 < exits, `HTTP ${res?.status()}${exits > 1 ? ` on each of ${exits} exits` : ''}`);
+      console.log(`Cloudflare's bot check on the home page: moving to exit ${n + 2} of ${exits}`);
+    }
   });
 
   await step('Fixer warning dialog gates the flow', async () => {

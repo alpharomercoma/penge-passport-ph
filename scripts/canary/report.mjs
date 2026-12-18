@@ -9,6 +9,50 @@ export { RESULTS_DIR };
 
 const ICON = { pass: '✅', fail: '❌', warn: '⚠️', skip: '⏭️' };
 
+/**
+ * The proxy's URLs, user names and passwords (scripts/canary/proxy.sh), longest first. GitHub masks them in the
+ * log only: results, the job summary and the canary issue are written from the checks' details, which can quote
+ * a client's error, so every detail goes through redact().
+ */
+const SECRETS = (() => {
+  const urls = [process.env.CANARY_PROXY_URLS, process.env.HTTPS_PROXY, process.env.https_proxy]
+    .join(' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  const found = new Set();
+  for (const raw of urls) {
+    found.add(raw);
+    try {
+      const url = new URL(raw);
+      // Every password, however short; a user name only from 3 characters (decoded), or it would blank
+      // ordinary text. Each part on its own, so one that does not decode still leaves the other registered.
+      for (const [part, always] of [
+        [url.username, false],
+        [url.password, true],
+      ]) {
+        if (!part) continue;
+        let decoded = part;
+        try {
+          decoded = decodeURIComponent(part);
+        } catch {
+          // Malformed escape: the part as written is all there is.
+        }
+        for (const form of new Set([part, decoded])) if (always || form.length >= 3) found.add(form);
+      }
+    } catch {
+      // Not a URL: the whole string is masked above.
+    }
+  }
+  return [...found].filter(Boolean).sort((a, b) => b.length - a.length);
+})();
+
+/** `text` with the proxy's credentials, and any `scheme://user:password@`, replaced by `***`. */
+export function redact(text) {
+  let out = String(text);
+  for (const secret of SECRETS) out = out.split(secret).join('***');
+  return out.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1***@');
+}
+
 export class Report {
   /** @param {string} id short file-safe name, e.g. "api" */
   constructor(id, title) {
@@ -43,7 +87,8 @@ export class Report {
     this.add('skip', name, detail);
   }
 
-  add(status, name, detail) {
+  add(status, name, rawDetail) {
+    const detail = redact(rawDetail ?? '');
     this.checks.push({ status, name, detail });
     const line = `${ICON[status]} ${name}${detail ? ` - ${detail}` : ''}`;
     (status === 'fail' ? console.error : console.log)(line);
@@ -58,6 +103,8 @@ export class Report {
   }
 
   finish() {
+    // ui.mjs appends to a detail after add().
+    for (const c of this.checks) c.detail = redact(c.detail);
     const failed = this.failed.length;
     const headline = failed
       ? `❌ ${DISPLAY_NAME} canary · ${this.title}: ${failed} of ${this.checks.length} checks FAILED`

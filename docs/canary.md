@@ -111,7 +111,11 @@ data request. `scripts/canary/proxy.sh` turns the secret into `HTTPS_PROXY` for 
 masked, with `{session}` fixed for the run; the install, upload and issue steps go direct. The proxy alone
 is not enough: Cloudflare still challenges Node's fetch, urllib and headless Chromium on the pages, so CI also
 sets `PENGE_PASSPORT_PH_BROWSER=firefox158` (impit, as the server's `UPSTREAM_BROWSER`; the Python part gets
-impit with `uv run --with impit`) and runs the UI flow in Firefox. Each run uses some of the proxy plan's
+impit with `uv run --with impit`) and runs the UI flow in Firefox. Cloudflare also challenges some exits (the
+server moves past one about once a run), so `proxy.sh` makes four exits from the run id: a challenged request,
+or a home page whose challenge does not clear within 20 seconds, moves to the next. Every detail written to the
+results, the job summary or the issue has the proxy's credentials removed (`redact()` in `report.mjs` and
+`python.py`). Each run uses some of the proxy plan's
 data, so the schedule is once a day. Without the secret the checks go direct.
 
 The canary's settings live in `scripts/canary/config.mjs`, which is deliberately independent of the built

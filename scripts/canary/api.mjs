@@ -26,21 +26,37 @@ const USER_AGENT = userAgent(CONTACT);
 
 /**
  * With BROWSER set, every request (the client's and this script's) goes through impit with that profile and the
- * proxy in HTTPS_PROXY, the way the server reaches the site (apps/server/src/upstream.ts): Cloudflare's bot check
- * answers Node's fetch with HTTP 403 even from a residential exit.
+ * proxy, the way the server reaches the site (apps/server/src/upstream.ts): Cloudflare's bot check answers Node's
+ * fetch with HTTP 403 even from a residential exit. It challenges some exits too, so a challenged request moves to
+ * the next exit in CANARY_PROXY_URLS (scripts/canary/proxy.sh) and is sent again, as the server does.
  */
 async function impitFetch() {
   if (!BROWSER) return undefined;
   const { Impit } = await import('impit');
-  const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || undefined;
-  const impit = new Impit({ browser: BROWSER, ...(proxyUrl && { proxyUrl }), followRedirects: false, timeout: 20_000 });
-  return (input, init = {}) =>
-    impit.fetch(String(input instanceof Request ? input.url : input), {
+  const listed = (process.env.CANARY_PROXY_URLS ?? '').split(' ').filter(Boolean);
+  const single = process.env.HTTPS_PROXY || process.env.https_proxy;
+  const exits = [...new Set(listed.length > 0 ? listed : single ? [single] : [])];
+  let exit = 0;
+  const make = () =>
+    new Impit({ browser: BROWSER, ...(exits[exit] && { proxyUrl: exits[exit] }), followRedirects: false, timeout: 20_000 });
+  let impit = make();
+  return async (input, init = {}) => {
+    const url = String(input instanceof Request ? input.url : input);
+    const request = {
       ...(init.method !== undefined && { method: init.method }),
       ...(init.headers !== undefined && { headers: init.headers }),
       ...(init.body != null && { body: init.body }),
       ...(init.signal != null && { signal: init.signal }),
-    });
+    };
+    for (;;) {
+      const res = await impit.fetch(url, request);
+      if (res.headers.get('cf-mitigated') !== 'challenge' || exit + 1 >= exits.length || init.signal?.aborted) return res;
+      await res.body?.cancel().catch(() => {});
+      exit++;
+      impit = make();
+      console.log(`Cloudflare's bot check on ${init.method ?? 'GET'} ${new URL(url).pathname}: moving to exit ${exit + 1} of ${exits.length}`);
+    }
+  };
 }
 const upstreamFetch = await impitFetch();
 
@@ -57,7 +73,9 @@ async function politeFetch(path, init = {}) {
   if (cookie) headers.set('Cookie', cookie);
   const res = await (upstreamFetch ?? fetch)(`${BASE}${path}`, { ...init, headers, signal: AbortSignal.timeout(20_000) });
   jar.store(res.headers);
-  return { status: res.status, type: res.headers.get('content-type') ?? '', text: await res.text() };
+  // impit keeps a UTF-8 byte order mark that fetch's text() drops; the pinned scripts were saved without it.
+  const text = (await res.text()).replace(/^\uFEFF/, '');
+  return { status: res.status, type: res.headers.get('content-type') ?? '', text };
 }
 
 const report = new Report('api', 'API contract');

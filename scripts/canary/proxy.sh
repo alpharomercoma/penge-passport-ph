@@ -1,23 +1,31 @@
 # Sourced by the canary's check steps (.github/workflows/canary.yml): sends their requests to
 # passport.gov.ph through the residential proxy in CANARY_PROXY_URL, because Cloudflare's bot check stops
-# GitHub's runners. The URL carries credentials: it is masked and never printed. A {session} in it, as in
-# the server's UPSTREAM_PROXY_URL, becomes a number fixed for the run, so every step leaves by the same exit.
+# GitHub's runners. The URL carries credentials: it is masked and never printed.
+#
+# A {session} in it, as in the server's UPSTREAM_PROXY_URL, picks the exit. Cloudflare challenges some exits
+# (the server moves past them about once a run), so this makes four, numbered from the run id and the same in
+# every step: HTTPS_PROXY is the first, CANARY_PROXY_URLS lists all four (space-separated) for the scripts to
+# move to the next when challenged. Each is masked whole and by its user name and password.
 # Unset or empty: the checks go direct.
 if [ -n "${CANARY_PROXY_URL:-}" ]; then
-  HTTPS_PROXY="${CANARY_PROXY_URL//\{session\}/$((${GITHUB_RUN_ID:-$$} % 100000))}"
-  echo "::add-mask::$HTTPS_PROXY"
-  # The credentials on their own too, in case a client's error quotes them apart from the URL.
-  creds="${HTTPS_PROXY#*://}"
-  case "$creds" in
-    *@*)
-      creds="${creds%@*}"
-      echo "::add-mask::${creds%%:*}"
-      case "$creds" in *:*) echo "::add-mask::${creds#*:}" ;; esac
-      ;;
-  esac
-  unset creds
-  export HTTPS_PROXY
+  first=$(((${GITHUB_RUN_ID:-$$} % 100000) * 4))
+  CANARY_PROXY_URLS=""
+  for i in 0 1 2 3; do
+    url="${CANARY_PROXY_URL//\{session\}/$((first + i))}"
+    echo "::add-mask::$url"
+    creds="${url#*://}"
+    case "$creds" in
+      *@*)
+        creds="${creds%@*}"
+        echo "::add-mask::${creds%%:*}"
+        case "$creds" in *:*) echo "::add-mask::${creds#*:}" ;; esac
+        ;;
+    esac
+    CANARY_PROXY_URLS="${CANARY_PROXY_URLS:+$CANARY_PROXY_URLS }$url"
+  done
+  HTTPS_PROXY="${CANARY_PROXY_URLS%% *}"
+  unset first url creds i CANARY_PROXY_URL
+  export HTTPS_PROXY CANARY_PROXY_URLS
   # Node's fetch reads HTTPS_PROXY only with this; Python's urllib and ui.mjs read it as is.
   export NODE_USE_ENV_PROXY=1
-  unset CANARY_PROXY_URL
 fi
