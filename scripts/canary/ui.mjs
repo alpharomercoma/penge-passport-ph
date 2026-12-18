@@ -57,6 +57,8 @@ const PROXIES = (() => {
   });
 })();
 let context;
+/** Whether the home step found the fixer warning's "Start Appointment" (and followed it). */
+let fixerWarning = false;
 
 /** A fresh context and page on exit `n` (none without proxies), replacing the last. */
 async function openPage(n) {
@@ -123,25 +125,43 @@ try {
         console.log(`Home page on exit ${n + 1}: ${String(err?.message ?? err).split('\n')[0]}`);
         return null;
       });
-      const passed = await page
-        .getByRole('link', { name: 'Schedule an Appointment' })
-        .first()
-        .waitFor({ timeout: res?.ok() ? STEP_TIMEOUT : 20_000 })
-        .then(
+      const seen = (locator, timeout) =>
+        locator.waitFor({ state: 'visible', timeout }).then(
           () => true,
           () => false,
         );
-      if (passed) return `${await page.title()}${n > 0 ? ` (exit ${n + 1} of ${exits})` : ''}`;
-      expect(n + 1 < exits, `HTTP ${res?.status() ?? 'none'}${exits > 1 ? ` on each of ${exits} exits` : ''}`);
-      console.log(`Cloudflare's bot check on the home page: moving to exit ${n + 2} of ${exits}`);
+      const home = await seen(
+        page.getByRole('link', { name: 'Schedule an Appointment' }).first(),
+        res?.ok() ? STEP_TIMEOUT : 20_000,
+      );
+      // The fixer warning (a dialog on the home page) leads to /appointment, which Cloudflare guards more
+      // closely than the home page (an interactive "Verify you are human" on some exits): reaching its consent
+      // checkbox decides the exit too. A missing dialog or button is the next step's failure, not the exit's.
+      if (home) {
+        await page.locator('#navbar-collapse-nav').getByRole('link', { name: 'Schedule an Appointment' }).click();
+        const start = page.getByRole('link', { name: 'Start Appointment' });
+        if (!(await seen(start, STEP_TIMEOUT))) return `${await page.title()} (no fixer warning to follow)`;
+        fixerWarning = true;
+        await start.click();
+        const terms = await seen(page.getByRole('checkbox', { name: /unequivocal consent/i }), 20_000);
+        // Not the consent page and not Cloudflare's either: the site changed, which the terms step reports.
+        const challenged =
+          /__cf_chl/.test(page.url()) ||
+          (await page
+            .getByText(/Performing security verification|Verify you are human|Just a moment/i)
+            .count()
+            .catch(() => 0)) > 0;
+        if (terms || !challenged) return `${await page.title()}${n > 0 ? ` (exit ${n + 1} of ${exits})` : ''}`;
+      }
+      const where = home ? '/appointment' : `the home page (HTTP ${res?.status() ?? 'none'})`;
+      expect(n + 1 < exits, `Cloudflare's bot check on ${where}${exits > 1 ? `, on each of ${exits} exits` : ''}`);
+      console.log(`Cloudflare's bot check on ${where}: moving to exit ${n + 2} of ${exits}`);
     }
   });
 
   await step('Fixer warning dialog gates the flow', async () => {
-    await page.locator('#navbar-collapse-nav').getByRole('link', { name: 'Schedule an Appointment' }).click();
-    const start = page.getByRole('link', { name: 'Start Appointment' });
-    await start.waitFor({ state: 'visible' });
-    await start.click();
+    // The home step followed it to /appointment, on the exit that got through.
+    expect(fixerWarning, 'no "Start Appointment" in the fixer warning after "Schedule an Appointment"');
     await page.waitForURL(/\/appointment$/);
     return new URL(page.url()).pathname;
   });
