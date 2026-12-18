@@ -3,15 +3,16 @@
 # GitHub's runners. The URL carries credentials: it is masked and never printed.
 #
 # A {session} in it, as in the server's UPSTREAM_PROXY_URL, picks the exit. Cloudflare challenges some exits
-# (the server moves past them about once a run), so this makes four, numbered from the run id and the same in
-# every step: HTTPS_PROXY is the first, CANARY_PROXY_URLS lists all four (space-separated) for the scripts to
-# move to the next when challenged. Each is masked whole and by its user name and password.
+# (the server moves past them about once a run), so this makes four, spread over 1-1,000,000 as the server's
+# random picks are, derived from the run id so they are the same in every step: HTTPS_PROXY is the first,
+# CANARY_PROXY_URLS lists all four (space-separated) for the scripts to move to the next when challenged.
+# Each is masked whole and by its user name and password.
 # Unset or empty: the checks go direct.
 if [ -n "${CANARY_PROXY_URL:-}" ]; then
-  first=$(((${GITHUB_RUN_ID:-$$} % 100000) * 4))
+  seed=${GITHUB_RUN_ID:-$$}
   CANARY_PROXY_URLS=""
   for i in 0 1 2 3; do
-    url="${CANARY_PROXY_URL//\{session\}/$((first + i))}"
+    url="${CANARY_PROXY_URL//\{session\}/$(((seed * 7919 + i * 104729) % 1000000 + 1))}"
     echo "::add-mask::$url"
     creds="${url#*://}"
     case "$creds" in
@@ -24,7 +25,7 @@ if [ -n "${CANARY_PROXY_URL:-}" ]; then
     CANARY_PROXY_URLS="${CANARY_PROXY_URLS:+$CANARY_PROXY_URLS }$url"
   done
   HTTPS_PROXY="${CANARY_PROXY_URLS%% *}"
-  unset first url creds i CANARY_PROXY_URL
+  unset seed url creds i CANARY_PROXY_URL
   export HTTPS_PROXY CANARY_PROXY_URLS
   # Node's fetch reads HTTPS_PROXY only with this; Python's urllib and ui.mjs read it as is.
   export NODE_USE_ENV_PROXY=1

@@ -113,7 +113,9 @@ def impit_transport(browser: str) -> Transport:
                 return HttpResponse(res.status_code, res.headers.multi_items(), res.text)
             state["exit"] += 1
             client = make()
-            print(f"Cloudflare's bot check: moving to exit {state['exit'] + 1} of {len(exits)}")
+            pop = (res.headers.get("cf-ray") or "?").split("-")[-1]
+            where = f"exit {state['exit'] + 1} of {len(exits)}"
+            print(f"Cloudflare's bot check ({pop}): moving to {where}")
 
     return send
 

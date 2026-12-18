@@ -70,7 +70,10 @@ async function openPage(n) {
   const origin = new URL(BASE).origin;
   page.on('request', (req) => {
     const url = new URL(req.url());
-    if (req.method() !== 'GET' && url.origin === origin) posts.push(`${req.method()} ${url.pathname}`);
+    // Cloudflare's own challenge posts to /cdn-cgi/ while it checks the browser: not the site's, never a booking.
+    if (req.method() !== 'GET' && url.origin === origin && !url.pathname.startsWith('/cdn-cgi/challenge-platform/')) {
+      posts.push(`${req.method()} ${url.pathname}`);
+    }
   });
 }
 
@@ -115,7 +118,11 @@ try {
     const exits = Math.max(PROXIES.length, 1);
     for (let n = 0; ; n++) {
       if (n > 0) await openPage(n);
-      const res = await page.goto(BASE, { waitUntil: 'domcontentloaded' });
+      // The challenge page reloads itself, which can abort the navigation: that is a failed try on this exit.
+      const res = await page.goto(BASE, { waitUntil: 'domcontentloaded' }).catch((err) => {
+        console.log(`Home page on exit ${n + 1}: ${String(err?.message ?? err).split('\n')[0]}`);
+        return null;
+      });
       const passed = await page
         .getByRole('link', { name: 'Schedule an Appointment' })
         .first()
@@ -125,7 +132,7 @@ try {
           () => false,
         );
       if (passed) return `${await page.title()}${n > 0 ? ` (exit ${n + 1} of ${exits})` : ''}`;
-      expect(n + 1 < exits, `HTTP ${res?.status()}${exits > 1 ? ` on each of ${exits} exits` : ''}`);
+      expect(n + 1 < exits, `HTTP ${res?.status() ?? 'none'}${exits > 1 ? ` on each of ${exits} exits` : ''}`);
       console.log(`Cloudflare's bot check on the home page: moving to exit ${n + 2} of ${exits}`);
     }
   });

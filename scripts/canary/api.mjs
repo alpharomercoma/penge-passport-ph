@@ -50,11 +50,16 @@ async function impitFetch() {
     };
     for (;;) {
       const res = await impit.fetch(url, request);
-      if (res.headers.get('cf-mitigated') !== 'challenge' || exit + 1 >= exits.length || init.signal?.aborted) return res;
+      const challenged = res.headers.get('cf-mitigated') === 'challenge';
+      if (challenged && exit + 1 >= exits.length) {
+        console.log(`Cloudflare's bot check (${res.headers.get('cf-ray')?.split('-').at(-1) ?? '?'}) on the last exit`);
+      }
+      if (!challenged || exit + 1 >= exits.length || init.signal?.aborted) return res;
       await res.body?.cancel().catch(() => {});
       exit++;
       impit = make();
-      console.log(`Cloudflare's bot check on ${init.method ?? 'GET'} ${new URL(url).pathname}: moving to exit ${exit + 1} of ${exits.length}`);
+      const pop = res.headers.get('cf-ray')?.split('-').at(-1) ?? '?';
+      console.log(`Cloudflare's bot check (${pop}) on ${init.method ?? 'GET'} ${new URL(url).pathname}: moving to exit ${exit + 1} of ${exits.length}`);
     }
   };
 }
