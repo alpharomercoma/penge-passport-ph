@@ -82,9 +82,11 @@ jobs:
         continue-on-error: true
         env:
           CANARY_PROXY_URL: ${{ secrets.CANARY_PROXY_URL }}
+        # impit is fetched direct first; the proxied run is offline, so no package download uses the proxy.
         run: |
+          uv run --project packages/python --locked --with impit==0.15.4 python -c 'import impit'
           . scripts/canary/proxy.sh
-          uv run --project packages/python --locked --with impit==0.15.4 python scripts/canary/python.py
+          UV_OFFLINE=1 uv run --project packages/python --locked --with impit==0.15.4 python scripts/canary/python.py
 
       - name: UI flow (home → terms → site → calendar)
         id: ui
